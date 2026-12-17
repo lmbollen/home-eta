@@ -41,6 +41,8 @@ FEATURE_NAMES: tuple[str, ...] = (
     "bearing_cos",
     "speed_ms",  # median reported speed over the window
     "approach_pos_ms",  # how fast the distance to home shrank over the window (from positions)
+    "prev_distance_km",  # distance to home at the oldest point of the window; NaN with a single point
+    "span_min",  # minutes from the oldest point of the window to now: how reliable the rates above are
     # The velocity, rotated so that "straight home" is always the same direction wherever the person is:
     # relative heading = course - bearing to home.
     "approach_course_ms",  # velocity component towards home (negative: away from home)
@@ -130,6 +132,8 @@ def feature_vector(
         cos(b),
         speed,
         approach_pos,
+        home.distance_m(first) / 1000 if len(pts) > 1 else nan,
+        span / 60 if len(pts) > 1 else nan,
         _median(radial),
         _median(sideways),
         _median(h_cos),

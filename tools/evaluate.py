@@ -32,9 +32,11 @@ DAYS = 30
 GROUPS = {
     "rotated velocity": ("sideways_ms", "heading_cos", "heading_sin"),
     "zones": ("zone", "last_zone", "min_since_left"),
+    "last two locations": ("prev_distance_km", "span_min"),
 }
 VARIANTS = {
     "all features": (),
+    "without last two locations": ("last two locations",),
     "without rotated velocity": ("rotated velocity",),
     "without zones": ("zones",),
     "without both": ("rotated velocity", "zones"),

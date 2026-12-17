@@ -46,6 +46,7 @@ The ETA part must also be as accurate as the fallback on the reports before an a
 | Bearing | The side of home where the person is |
 | Speed | Speed that the phone reports |
 | Approach rate | Decrease of the distance to home, from the last positions |
+| Last two locations | The distance to home at the oldest location in the window, and the time since that location |
 | Movement relative to home | The velocity, turned so that "to home" is always the same direction. The model gets the component to home, the component across, and the sine and cosine of the angle. |
 | Time | Time of day, day of the week and weekend |
 | Zones | The Home Assistant zone of the person, the last zone that the person left and the time since then |
