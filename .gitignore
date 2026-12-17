@@ -1,0 +1,13 @@
+# Location history is personal data: never commit exports of it
+*.jsonl
+*.jsonl.gz
+/data/
+.env
+
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+result
+.direnv/

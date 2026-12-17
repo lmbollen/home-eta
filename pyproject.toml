@@ -1,0 +1,36 @@
+# Development environment for the home_eta Home Assistant integration (uv sync; uv run pytest).
+# The integration itself installs through HACS; its runtime requirements are in manifest.json.
+
+[project]
+name = "home-eta-dev"
+version = "0.1.0"
+requires-python = ">=3.13"
+dependencies = [
+    "numpy>=2.0",
+    "scikit-learn>=1.6",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    # Home Assistant test harness (pins a Home Assistant release; needs Python 3.14)
+    "pytest-homeassistant-custom-component; python_full_version >= '3.14.2'",
+    "ruff>=0.8",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_mode = "auto"
+
+[tool.ruff]
+line-length = 110
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["E501"]
