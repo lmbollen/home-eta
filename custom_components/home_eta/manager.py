@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -18,7 +17,6 @@ from homeassistant.helpers.event import (
     async_call_later,
     async_track_state_change_event,
     async_track_time_change,
-    async_track_time_interval,
 )
 from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.storage import Store
@@ -31,7 +29,6 @@ from .const import (
     CONF_ZONE,
     DOMAIN,
     KEEP_DAYS,
-    REFRESH_S,
     SAVE_DELAY_S,
     STALE_S,
     STORAGE_VERSION,
@@ -43,6 +40,7 @@ from .core.features import feature_vector, recent_away, usable
 from .core.geo import haversine_m
 from .core.model import EtaModel, Prediction, TrainReport
 from .core.points import Home, Point, Zone
+from .core.travel import TravelModel, TravelReport
 from .core.trips import build_samples
 from .core.zones import MAX_SINCE_LEFT_MIN, ZoneTracker
 
@@ -59,7 +57,9 @@ class PersonData:
     points: list[Point] = field(default_factory=list)
     backfilled: bool = False
     model: EtaModel = field(default_factory=lambda: EtaModel(CAP_MIN))
+    travel: TravelModel = field(default_factory=lambda: TravelModel(CAP_MIN))
     prediction: Prediction | None = None
+    travel_min: float | None = None  # minutes home if setting off at the last report; 0 at home
     predicted_at: float | None = None  # timestamp of the point the prediction was made from
     distance_km: float | None = None
     trained_at: datetime | None = None
@@ -143,6 +143,7 @@ class EtaManager:
         self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, storage_key(entry.entry_id))
         self._unsubs: list[CALLBACK_TYPE] = []
         self._save_unsub: CALLBACK_TYPE | None = None
+        self._expiry: dict[str, CALLBACK_TYPE] = {}
         # Start-up and nightly training can overlap; without the lock an older, slower run could replace a
         # newer model.
         self._train_lock = asyncio.Lock()
@@ -158,16 +159,15 @@ class EtaManager:
         self._unsubs += [
             async_track_state_change_event(self.hass, list(self.people), self._async_on_person_change),
             async_track_time_change(self.hass, self._async_nightly, hour=3, minute=30, second=0),
-            # Predictions age: the ETA counts down between location reports and expires without them.
-            async_track_time_interval(self.hass, self._async_tick, timedelta(seconds=REFRESH_S)),
             # Person and tracker entities are only restored once Home Assistant has started.
             async_at_started(self.hass, self._async_started),
         ]
 
     async def async_stop(self) -> None:
-        for unsub in self._unsubs:
+        for unsub in [*self._unsubs, *self._expiry.values()]:
             unsub()
         self._unsubs.clear()
+        self._expiry.clear()
         if self._save_unsub is not None:
             self._save_unsub()
             self._save_unsub = None
@@ -188,10 +188,6 @@ class EtaManager:
     async def _async_nightly(self, _now: datetime) -> None:
         self._prune()
         await self.async_retrain()
-
-    @callback
-    def _async_tick(self, _now: datetime) -> None:
-        async_dispatcher_send(self.hass, signal_update(self.entry.entry_id))
 
     # --- data ------------------------------------------------------------------------------------
 
@@ -289,7 +285,7 @@ class EtaManager:
             return
         self._update_prediction(person)
         self._schedule_save()
-        async_dispatcher_send(self.hass, signal_update(self.entry.entry_id))
+        async_dispatcher_send(self.hass, signal_update(self.entry.entry_id, person.person_id))
 
     def _prune(self) -> None:
         cutoff = dt_util.utcnow().timestamp() - KEEP_DAYS * 86400
@@ -316,9 +312,10 @@ class EtaManager:
     # --- model -----------------------------------------------------------------------------------
 
     async def async_retrain(self) -> None:
+        """Train new models. They are used from the next location report on: retraining alone does not
+        change a reported ETA (except right after start-up, when there is none yet)."""
         async with self._train_lock:
             await self._async_retrain()
-        async_dispatcher_send(self.hass, signal_update(self.entry.entry_id))
 
     async def _async_retrain(self) -> None:
         home = self.home()
@@ -330,19 +327,27 @@ class EtaManager:
         zones = self.zones()
         for person in self.people.values():
             model = EtaModel(CAP_MIN, zones)
+            travel = TravelModel(CAP_MIN)
             try:
-                report = await self.hass.async_add_executor_job(
-                    _train, model, list(person.points), home, now, tz
+                report, travel_report = await self.hass.async_add_executor_job(
+                    _train, model, travel, list(person.points), home, now, tz
                 )
             except Exception:
                 _LOGGER.exception("Training the ETA model for %s failed", person.person_id)
                 continue
             person.model = model
+            person.travel = travel
             person.trained_at = dt_util.utcnow()
-            _LOGGER.info("Trained ETA for %s: %s", person.person_id, report)
-            self._update_prediction(person)
+            _LOGGER.info("Trained ETA for %s: %s; travel time: %s", person.person_id, report, travel_report)
+            if person.prediction is None:
+                self._update_prediction(person)
+                async_dispatcher_send(self.hass, signal_update(self.entry.entry_id, person.person_id))
 
     def _update_prediction(self, person: PersonData) -> None:
+        self._compute_prediction(person)
+        self._schedule_expiry(person)
+
+    def _compute_prediction(self, person: PersonData) -> None:
         home = self.home()
         if home is None or not person.points:
             return
@@ -351,10 +356,12 @@ class EtaManager:
         person.predicted_at = last.ts
         if home.contains(last):
             person.prediction = Prediction(0.0, 0.0, 0.0, "home", 1.0, True)
+            person.travel_min = 0.0
             return
         recent = recent_away(person.points[-64:], home)
         if not recent:
             person.prediction = None
+            person.travel_min = None
             return
         # Replay the last day through the zones the model was trained with, to find the zone left last.
         zones = ZoneTracker(person.model.zones)
@@ -363,23 +370,47 @@ class EtaManager:
                 zones.update(p)
         f = feature_vector(recent, home, dt_util.get_default_time_zone(), zones.features(last.ts))
         person.prediction = person.model.predict(f)
+        person.travel_min = person.travel.predict(f)
 
     def current(self, person: PersonData) -> Prediction | None:
-        """The prediction as of now: counted down since the last location report, None once stale."""
+        """The prediction from the last location report; None once that report is STALE_S old.
+
+        The ETA is not counted down between reports: without a new report there is no new information.
+        """
         p = person.prediction
         if p is None or p.method == "home" or person.predicted_at is None:
             return p
-        age_s = dt_util.utcnow().timestamp() - person.predicted_at
-        if age_s > STALE_S:
+        if dt_util.utcnow().timestamp() - person.predicted_at >= STALE_S:
             return None
-        age_min = max(0.0, age_s / 60)
-        return dataclasses.replace(
-            p,
-            early=max(0.0, p.early - age_min),
-            minutes=max(0.0, p.minutes - age_min),
-            late=max(0.0, p.late - age_min),
-        )
+        return p
+
+    def current_travel(self, person: PersonData) -> float | None:
+        """Travel time from the last location report; None once that report is STALE_S old."""
+        if person.travel_min is None or person.travel_min == 0.0 or person.predicted_at is None:
+            return person.travel_min
+        if dt_util.utcnow().timestamp() - person.predicted_at >= STALE_S:
+            return None
+        return person.travel_min
+
+    @callback
+    def _schedule_expiry(self, person: PersonData) -> None:
+        """One state update when the current prediction goes stale (no periodic polling)."""
+        if (unsub := self._expiry.pop(person.person_id, None)) is not None:
+            unsub()
+        if person.predicted_at is None or person.prediction is None or person.prediction.method == "home":
+            return
+        delay = max(0.0, person.predicted_at + STALE_S - dt_util.utcnow().timestamp())
+
+        @callback
+        def _expired(_now: datetime) -> None:
+            self._expiry.pop(person.person_id, None)
+            async_dispatcher_send(self.hass, signal_update(self.entry.entry_id, person.person_id))
+
+        self._expiry[person.person_id] = async_call_later(self.hass, delay, _expired)
 
 
-def _train(model: EtaModel, points: list[Point], home: Home, now: float, tz) -> TrainReport:
-    return model.fit(build_samples(points, home, cap_min=CAP_MIN, now=now, tz=tz, zones=model.zones))
+def _train(
+    model: EtaModel, travel: TravelModel, points: list[Point], home: Home, now: float, tz
+) -> tuple[TrainReport, TravelReport]:
+    samples = build_samples(points, home, cap_min=CAP_MIN, now=now, tz=tz, zones=model.zones)
+    return model.fit(samples), travel.fit(samples)

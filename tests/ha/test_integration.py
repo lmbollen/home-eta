@@ -96,6 +96,8 @@ async def test_sensor_follows_person(hass: HomeAssistant, zone, freezer) -> None
     assert state.attributes["confidence"] is None  # no classifier without enough trips
     assert hass.states.get("binary_sensor.alex_heading_home").state == "on"
     assert hass.states.get("sensor.alex_status").state == f"Heading home ({round(minutes)} min)"
+    # 2.4 km, untrained: route 1.3 x 2.4 km at the default 4.5 m/s
+    assert float(hass.states.get("sensor.alex_travel_time_home").state) == pytest.approx(11.6, abs=0.2)
 
     # Arriving home: ETA 0.
     freezer.tick(timedelta(seconds=60))
@@ -114,9 +116,17 @@ async def test_sensor_follows_person(hass: HomeAssistant, zone, freezer) -> None
     assert float(hass.states.get(sensor).state) == 0
     assert hass.states.get("sensor.alex_status").state == "Home"
     assert hass.states.get("binary_sensor.alex_heading_home").state == "on"
+    assert float(hass.states.get("sensor.alex_travel_time_home").state) == 0
 
-    # Retraining keeps working with too little data.
+    # Retraining keeps working with too little data, and does not rewrite the reported ETA: the new model
+    # is used from the next location report on.
+    before = hass.states.get(sensor)
     await entry.runtime_data.async_retrain()
+    await hass.async_block_till_done()
+    assert entry.runtime_data.people[PERSON].report.trips == 1
+    assert hass.states.get(sensor).last_updated == before.last_updated
+    freezer.tick(timedelta(seconds=60))
+    _report(hass, *offset(*home, 0, 5), state="home")  # a new report (an identical state is no event)
     await hass.async_block_till_done()
     assert hass.states.get(sensor).attributes["trips_learned"] == 1
     assert hass.states.get(sensor).attributes["uses_model"] is False
@@ -195,21 +205,23 @@ async def _ride_home(hass: HomeAssistant, freezer, home) -> None:
         await hass.async_block_till_done()
 
 
-async def test_eta_counts_down_and_expires(hass: HomeAssistant, zone, freezer) -> None:
+async def test_eta_holds_between_reports_and_expires(hass: HomeAssistant, zone, freezer) -> None:
     home = (zone.attributes["latitude"], zone.attributes["longitude"])
     _report(hass, *home, state="home")
     await _setup(hass)
     await _ride_home(hass, freezer, home)
-    first = float(hass.states.get("sensor.alex_eta").state)
+    state = hass.states.get("sensor.alex_eta")
+    first, changed = float(state.state), state.last_updated
 
-    # No new report for two minutes: the ETA counts down by itself.
+    # No new report for two minutes: no new information, so no new state.
     freezer.tick(timedelta(minutes=2))
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
-    assert float(hass.states.get("sensor.alex_eta").state) == pytest.approx(first - 2, abs=0.2)
+    state = hass.states.get("sensor.alex_eta")
+    assert float(state.state) == first and state.last_updated == changed
 
-    # The phone goes quiet for half an hour: no more claims about heading home.
-    freezer.tick(timedelta(minutes=30))
+    # The phone goes quiet for half an hour: one update, to unknown.
+    freezer.tick(timedelta(minutes=29))
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
     assert hass.states.get("sensor.alex_eta").state == "unknown"
@@ -269,3 +281,14 @@ async def test_options_flow_changes_people(hass: HomeAssistant, zone) -> None:
     registry = er.async_get(hass)
     assert registry.async_get("sensor.sam_eta") is None
     assert registry.async_get("sensor.alex_eta") is not None
+
+
+async def test_one_persons_report_does_not_touch_the_other(hass: HomeAssistant, zone, freezer) -> None:
+    other = "person.sam"
+    home = (zone.attributes["latitude"], zone.attributes["longitude"])
+    _report(hass, *home, state="home")
+    hass.states.async_set(other, "home", {"friendly_name": "Sam", "latitude": home[0], "longitude": home[1]})
+    await _setup(hass, persons=(PERSON, other))
+    before = {e: hass.states.get(e).last_updated for e in ("sensor.sam_eta", "sensor.sam_status")}
+    await _ride_home(hass, freezer, home)
+    assert {e: hass.states.get(e).last_updated for e in before} == before

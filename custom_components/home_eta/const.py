@@ -14,9 +14,6 @@ KEEP_DAYS = 365
 BACKFILL_DAYS = 30
 """On first start, how far back to read the recorder's history (it usually keeps only 10 days)."""
 
-REFRESH_S = 60
-"""How often the sensors count the ETA down between location reports."""
-
 STALE_S = 30 * 60
 """Without a location report for this long (and not home), the ETA becomes unknown."""
 
@@ -28,5 +25,6 @@ THIN_M = 10
 """A new point closer than THIN_S seconds and THIN_M metres to the previous one is dropped."""
 
 
-def signal_update(entry_id: str) -> str:
-    return f"{DOMAIN}_{entry_id}_update"
+def signal_update(entry_id: str, person_id: str) -> str:
+    """Sent when one person's prediction changes: a new location report, or the prediction expired."""
+    return f"{DOMAIN}_{entry_id}_{person_id}_update"

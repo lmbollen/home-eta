@@ -23,7 +23,11 @@ async def async_setup_entry(
     async_add_entities(
         entity
         for person in manager.people.values()
-        for entity in (EtaSensor(manager, person), StatusSensor(manager, person))
+        for entity in (
+            EtaSensor(manager, person),
+            StatusSensor(manager, person),
+            TravelTimeSensor(manager, person),
+        )
     )
 
 
@@ -84,9 +88,13 @@ class EtaSensor(PersonEntity, SensorEntity):
             "late_min": round(p.late) if p is not None and p.heading_home else None,
         }
         if p is not None and p.heading_home:
-            # Rounded to the minute so the attribute does not change with every count-down tick.
-            arrival = dt_util.now() + timedelta(minutes=p.minutes)
-            attrs["arrival"] = arrival.replace(second=0, microsecond=0)
+            # From the time of the location report the estimate is based on, so it only changes with a
+            # new report.
+            made_at = self._person.predicted_at
+            base = dt_util.utc_from_timestamp(made_at) if made_at is not None else dt_util.utcnow()
+            attrs["arrival"] = dt_util.as_local(base + timedelta(minutes=p.minutes)).replace(
+                second=0, microsecond=0
+            )
         return attrs
 
 
@@ -132,6 +140,37 @@ class StatusSensor(PersonEntity, SensorEntity):
             "heading_home": None if p is None else p.heading_home,
             "eta_min": None if p is None or not p.heading_home else round(p.minutes),
             "confidence": None if p is None else _round(p.confidence, 2),
+        }
+
+
+class TravelTimeSensor(PersonEntity, SensorEntity):
+    """Minutes the trip home would take if the person set off now (0 when home)."""
+
+    _key = "travel_time"
+    _attr_name = "Travel time home"
+    _attr_device_class = SensorDeviceClass.DURATION
+    _attr_native_unit_of_measurement = UnitOfTime.MINUTES
+    _attr_suggested_display_precision = 0
+    _attr_icon = "mdi:map-clock"
+    _unrecorded_attributes = frozenset(
+        {"trips_learned", "samples", "uses_model", "model_mae_min", "baseline_mae_min"}
+    )
+
+    @property
+    def native_value(self) -> float | None:
+        v = self._manager.current_travel(self._person)
+        return None if v is None else round(v, 1)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        r = self._person.travel.report
+        return {
+            "speed_kmh": r.speed_kmh,
+            "trips_learned": r.trips,
+            "samples": r.samples,
+            "uses_model": r.uses_model,
+            "model_mae_min": _round(r.model_mae, 1),
+            "baseline_mae_min": _round(r.baseline_mae, 1),
         }
 
 

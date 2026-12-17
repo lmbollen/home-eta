@@ -8,6 +8,7 @@ It learns this time from the location history of each person.
 - One ETA sensor for each person, in minutes.
 - One "heading home" binary sensor for each person, with a confidence value.
 - One status sensor for each person: "Home", "Away", a zone name, or "Heading home (12 min)".
+- One travel time sensor for each person: the time to go home if the person starts now.
 - One model for each person. Each model learns only from the history of that person.
 - The model uses these inputs: distance from home, direction from home, speed, movement relative to
   home, time of day, day of the week and Home Assistant zones.
@@ -56,11 +57,12 @@ This prevents an incorrect "not on the way home" at a time of day that the model
 
 ## Sensors
 
-The integration makes one device for each person. Each device has three entities.
+The integration makes one device for each person. Each device has four entities.
 
-Between two location reports, the ETA decreases by one minute each minute.
-If there is no location report for 30 minutes and the person is not home, the ETA and the
-"heading home" value become unknown.
+The sensors change only when a new location report of that person arrives.
+Between two location reports, the values stay the same.
+If there is no location report for 30 minutes and the person is not home, the values become unknown.
+A new model from the training at night is used from the next location report.
 
 ### ETA sensor
 
@@ -82,6 +84,24 @@ The value is unknown when the person is not on the way home.
 | `model_mae_min`, `heuristic_mae_min` | Mean error of the ETA from the model and from the fallback, in minutes |
 | `classifier_error_rate`, `heuristic_error_rate` | Part of wrong "heading home" values from the model and from the fallback (0 is best) |
 | `training_note` | Which parts of the model the integration uses |
+
+### Travel time sensor
+
+`sensor.<person>_travel_time_home` shows the minutes that the trip home takes if the person starts now.
+The ETA sensor also includes the time until the person starts. This sensor does not.
+The value is 0 when the person is home.
+
+The model learns from the location reports on the way home: the remaining time from each report until the
+arrival. Its inputs are the distance from home, the side of home, the time of day and the day of the week.
+Until the model is more accurate than a simple estimate, the sensor uses the simple estimate:
+distance × 1.3 divided by the usual speed of the person on the way home.
+
+| Attribute | Description |
+|---|---|
+| `speed_kmh` | Usual speed of the person on the way home (default 16 km/h, until 3 trips are known) |
+| `uses_model` | `true` if the value comes from the model |
+| `model_mae_min`, `baseline_mae_min` | Mean error of the model and of the simple estimate, in minutes |
+| `trips_learned`, `samples` | Trips and location reports in the training data |
 
 ### Heading home sensor
 
