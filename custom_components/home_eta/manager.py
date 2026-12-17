@@ -341,7 +341,8 @@ class EtaManager:
             _LOGGER.info("Trained ETA for %s: %s; travel time: %s", person.person_id, report, travel_report)
             if person.prediction is None:
                 self._update_prediction(person)
-                async_dispatcher_send(self.hass, signal_update(self.entry.entry_id, person.person_id))
+                if person.prediction is not None:  # nothing to report without a location yet
+                    async_dispatcher_send(self.hass, signal_update(self.entry.entry_id, person.person_id))
 
     def _update_prediction(self, person: PersonData) -> None:
         self._compute_prediction(person)
