@@ -150,11 +150,13 @@ class EtaModel:
         brier = float(((proba - t) ** 2).mean())
         clf_err = float(((proba >= HEADING_THRESHOLD) != t).mean())
 
-        uses_model = model_mae < heur_mae and (
-            not inbound.any() or abs_err[inbound].mean() <= heur_err_abs[inbound].mean()
+        # bool(): numpy booleans end up in entity attributes, and Home Assistant cannot serialise them.
+        uses_model = bool(
+            model_mae < heur_mae
+            and (not inbound.any() or abs_err[inbound].mean() <= heur_err_abs[inbound].mean())
         )
         # Compared as deployed: the thresholded classifier against the heuristic's yes/no.
-        uses_classifier = clf_err < heur_err and len(set(t)) == 2
+        uses_classifier = bool(clf_err < heur_err and len(set(t)) == 2)
         if uses_model:
             self._regressors = [_regressor(q).fit(X, y) for q in QUANTILES]
         if uses_classifier:

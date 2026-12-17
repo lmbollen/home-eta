@@ -80,8 +80,8 @@ class EtaSensor(PersonEntity, SensorEntity):
             "method": None if p is None else p.method,
             "heading_home": None if p is None else p.heading_home,
             "confidence": None if p is None else _round(p.confidence, 2),
-            "early_min": None if p is None else round(p.early),
-            "late_min": None if p is None else round(p.late),
+            "early_min": round(p.early) if p is not None and p.heading_home else None,
+            "late_min": round(p.late) if p is not None and p.heading_home else None,
         }
         if p is not None and p.heading_home:
             # Rounded to the minute so the attribute does not change with every count-down tick.

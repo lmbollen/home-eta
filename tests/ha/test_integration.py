@@ -8,6 +8,7 @@ from homeassistant import config_entries
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.json import json_bytes
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
@@ -119,6 +120,9 @@ async def test_sensor_follows_person(hass: HomeAssistant, zone, freezer) -> None
     await hass.async_block_till_done()
     assert hass.states.get(sensor).attributes["trips_learned"] == 1
     assert hass.states.get(sensor).attributes["uses_model"] is False
+    # Every state must serialise, or the whole REST API and the frontend's event stream break.
+    for state in hass.states.async_all():
+        json_bytes(state.as_dict())
 
     assert await hass.config_entries.async_unload(entry.entry_id)
 

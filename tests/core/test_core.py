@@ -82,6 +82,10 @@ def test_model_learns_commute():
     m = EtaModel(CAP)
     r = m.fit(build_samples(pts, HOME, cap_min=CAP, tz=TZ))
     assert r.trips >= 30 and r.uses_model, r
+    # Everything in the report ends up in entity attributes: plain Python types only, no numpy.
+    for name in r.__slots__:
+        value = getattr(r, name)
+        assert value is None or type(value) in (bool, int, float, str), (name, type(value))
     assert r.model_mae < r.heuristic_mae
 
     # Cycling home from work, halfway: about 7.8 minutes to go. At the usual time the model is close; at an
@@ -95,6 +99,9 @@ def test_model_learns_commute():
         truth = (arrival - ride_pts[i].ts) / 60
         assert p.method == "model"
         assert p.early <= p.minutes <= p.late
+        for name in p.__slots__:
+            value = getattr(p, name)
+            assert value is None or type(value) in (bool, float, str), (name, type(value))
         assert p.minutes == pytest.approx(truth, abs=tolerance), hour
 
 
