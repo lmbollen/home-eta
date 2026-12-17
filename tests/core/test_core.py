@@ -7,11 +7,12 @@ import pytest
 
 from custom_components.home_eta.core.features import FEATURE_NAMES, IDX, feature_vector
 from custom_components.home_eta.core.geo import bearing_deg, haversine_m
-from custom_components.home_eta.core.model import MIN_TRIPS, EtaModel, heuristic
+from custom_components.home_eta.core.model import HORIZON_MIN, MIN_TRIPS, EtaModel, heuristic
 from custom_components.home_eta.core.points import Point
 from custom_components.home_eta.core.trips import build_samples
+from custom_components.home_eta.core.zones import ZoneTracker
 
-from .sim import HOME, TZ, history, offset, ride
+from .sim import HOME, TZ, history, offset, ride, zones
 
 CAP = 180
 
@@ -106,3 +107,66 @@ def test_model_knows_when_not_heading_home():
     t = datetime(2026, 12, 1, 10, 0, tzinfo=TZ).timestamp()  # mid-morning at work
     p = m.predict(feature_vector([Point(t - 300, *work, 0.0), Point(t, *work, 0.0)], HOME, TZ))
     assert p.minutes > 120
+
+
+def test_rotated_velocity_is_relative_to_home():
+    for bearing in (0, 90, 200, 300):  # the side of home the person is on must not matter
+        frm = offset(HOME.lat, HOME.lon, bearing, 3000)
+        to_home, _ = ride(0, frm, (HOME.lat, HOME.lon), 5.0)
+        f = feature_vector(to_home[:10], HOME, TZ)
+        assert f[IDX["heading_cos"]] == pytest.approx(1, abs=0.01)
+        assert f[IDX["sideways_ms"]] == pytest.approx(0, abs=0.1)
+        away, _ = ride(0, frm, offset(HOME.lat, HOME.lon, bearing, 6000), 5.0)
+        f = feature_vector(away[:10], HOME, TZ)
+        assert f[IDX["heading_cos"]] == pytest.approx(-1, abs=0.01)
+        assert f[IDX["approach_course_ms"]] == pytest.approx(-5, abs=0.1)
+
+
+def test_direction_from_positions_when_phone_gives_no_course():
+    frm = offset(HOME.lat, HOME.lon, 90, 3000)
+    pts, _ = ride(0, frm, (HOME.lat, HOME.lon), 5.0)
+    bare = [Point(p.ts, p.lat, p.lon) for p in pts[:10]]
+    f = feature_vector(bare, HOME, TZ)
+    assert f[IDX["heading_cos"]] == pytest.approx(1, abs=0.01)
+    assert f[IDX["approach_course_ms"]] == pytest.approx(5, rel=0.05)
+
+
+def test_zone_tracker():
+    z = zones()
+    work = (z[1].lat, z[1].lon)
+    tracker = ZoneTracker(z)
+    tracker.update(Point(0, HOME.lat, HOME.lon))
+    assert tracker.features(0)[0] == 0  # in zone.home
+    tracker.update(Point(60, *offset(HOME.lat, HOME.lon, 0, 1000)))
+    zone, last, since = tracker.features(120)
+    assert isnan(zone) and last == 0 and since == pytest.approx(1)
+    tracker.update(Point(600, *work))
+    tracker.update(Point(900, *offset(*work, 0, 1000)))
+    zone, last, since = tracker.features(960)
+    assert isnan(zone) and last == 1 and since == pytest.approx(1)
+
+
+def test_confidence():
+    pytest.importorskip("sklearn")
+    m = EtaModel(CAP, zones())
+    r = m.fit(build_samples(history(days=40), HOME, cap_min=CAP, tz=TZ, zones=m.zones))
+    assert r.uses_classifier, r
+    assert r.classifier_brier < r.heuristic_error_rate
+
+    work = offset(HOME.lat, HOME.lon, 60, 4000)
+    tracker = ZoneTracker(m.zones)
+    t = datetime(2026, 12, 1, 10, 0, tzinfo=TZ).timestamp()
+    at_work = [Point(t - 300, *work, 0.0), Point(t, *work, 0.0)]
+    for p in at_work:
+        tracker.update(p)
+    p = m.predict(feature_vector(at_work, HOME, TZ, tracker.features(t)))
+    assert p.confidence < 0.2 and not p.heading_home
+
+    t0 = datetime(2026, 12, 1, 17, 5, tzinfo=TZ).timestamp()
+    ride_pts, _ = ride(t0, work, (HOME.lat, HOME.lon), 4.5)
+    tracker = ZoneTracker(m.zones)
+    for q in [Point(t0 - 600, *work, 0.0), *ride_pts[:6]]:
+        tracker.update(q)
+    p = m.predict(feature_vector(ride_pts[:6], HOME, TZ, tracker.features(ride_pts[5].ts)))
+    assert p.confidence > 0.8 and p.heading_home
+    assert p.minutes < HORIZON_MIN

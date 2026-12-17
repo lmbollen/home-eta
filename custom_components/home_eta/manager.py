@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -32,8 +33,9 @@ from .const import (
 from .core.features import MAX_LOOKBACK_S, feature_vector, usable
 from .core.geo import haversine_m
 from .core.model import EtaModel, Prediction, TrainReport
-from .core.points import Home, Point
+from .core.points import Home, Point, Zone
 from .core.trips import build_samples
+from .core.zones import MAX_SINCE_LEFT_MIN, ZoneTracker
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -99,6 +101,9 @@ class EtaManager:
         self.people: dict[str, PersonData] = {pid: PersonData(pid) for pid in persons}
         self._store: Store[dict[str, list]] = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}")
         self._unsubs: list = []
+        # Start-up and nightly training can overlap; without the lock an older, slower run could replace a
+        # newer model.
+        self._train_lock = asyncio.Lock()
 
     # --- lifecycle -------------------------------------------------------------------------------
 
@@ -218,16 +223,39 @@ class EtaManager:
 
     # --- model -----------------------------------------------------------------------------------
 
+    def zones(self) -> list[Zone]:
+        """All Home Assistant zones with a location, the home zone first, then by entity id."""
+        out = []
+        for state in self.hass.states.async_all("zone"):
+            a = state.attributes
+            if a.get(ATTR_LATITUDE) is None or a.get(ATTR_LONGITUDE) is None:
+                continue
+            out.append(
+                Zone(
+                    state.entity_id,
+                    float(a[ATTR_LATITUDE]),
+                    float(a[ATTR_LONGITUDE]),
+                    float(a.get("radius", 100)),
+                )
+            )
+        home = [z for z in out if z.entity_id == self.zone_id]
+        return home + sorted((z for z in out if z.entity_id != self.zone_id), key=lambda z: z.entity_id)
+
     async def async_retrain(self) -> None:
+        async with self._train_lock:
+            await self._async_retrain()
+
+    async def _async_retrain(self) -> None:
         home = self.home()
         if home is None:
             _LOGGER.warning("Zone %s has no location; cannot train", self.zone_id)
             return
         tz = dt_util.get_default_time_zone()
         now = dt_util.utcnow().timestamp()
+        zones = self.zones()
         for person in self.people.values():
             points = list(person.points)
-            model = EtaModel(CAP_MIN)
+            model = EtaModel(CAP_MIN, zones)
             report = await self.hass.async_add_executor_job(_train, model, points, home, now, tz)
             person.model = model
             person.trained_at = dt_util.utcnow()
@@ -242,14 +270,19 @@ class EtaManager:
         last = person.points[-1]
         person.distance_km = home.distance_m(last) / 1000
         if home.contains(last):
-            person.prediction = Prediction(0.0, 0.0, 0.0, "home")
+            person.prediction = Prediction(0.0, 0.0, 0.0, "home", 1.0, True)
             return
         recent = [p for p in person.points[-64:] if last.ts - p.ts <= MAX_LOOKBACK_S and usable(p)]
         if not recent:
             return
-        f = feature_vector(recent, home, dt_util.get_default_time_zone())
+        # Replay the last day through the zones the model was trained with, to find the zone left last.
+        zones = ZoneTracker(person.model.zones)
+        for p in person.points[-2000:]:
+            if last.ts - p.ts <= MAX_SINCE_LEFT_MIN * 60 and usable(p):
+                zones.update(p)
+        f = feature_vector(recent, home, dt_util.get_default_time_zone(), zones.features(last.ts))
         person.prediction = person.model.predict(f)
 
 
 def _train(model: EtaModel, points: list[Point], home: Home, now: float, tz) -> TrainReport:
-    return model.fit(build_samples(points, home, cap_min=CAP_MIN, now=now, tz=tz))
+    return model.fit(build_samples(points, home, cap_min=CAP_MIN, now=now, tz=tz, zones=model.zones))

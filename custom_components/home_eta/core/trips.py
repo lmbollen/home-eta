@@ -9,12 +9,13 @@ Samples are grouped by trip (one stretch of time away) so that evaluation can ho
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import tzinfo
 
 from .features import WINDOW_S, feature_vector, usable
-from .points import Home, Point
+from .points import Home, Point, Zone
+from .zones import ZoneTracker
 
 
 @dataclass(slots=True)
@@ -43,8 +44,12 @@ def build_samples(
     cap_min: float,
     now: float | None = None,
     tz: tzinfo | None = None,
+    zones: Sequence[Zone] = (),
 ) -> Samples:
-    """Labelled samples from points sorted by time. now defaults to the last point's time."""
+    """Labelled samples from points sorted by time. now defaults to the last point's time.
+
+    zones are the zone inputs, in the order the model numbers them.
+    """
     cap_s = cap_min * 60
     out = Samples()
     pending: list[tuple[float, list[float]]] = []
@@ -52,11 +57,13 @@ def build_samples(
     trip = 0
     away = False
     last_ts: float | None = None
+    tracker = ZoneTracker(zones)
 
     for p in points:
         if not usable(p):
             continue
         last_ts = p.ts
+        tracker.update(p)
         if home.contains(p):
             for ts, x in pending:
                 out.add(x, min((p.ts - ts) / 60, cap_min), trip)
@@ -73,7 +80,7 @@ def build_samples(
         while pending and p.ts - pending[0][0] >= cap_s:
             _, x = pending.pop(0)
             out.add(x, cap_min, trip)
-        pending.append((p.ts, feature_vector(recent, home, tz)))
+        pending.append((p.ts, feature_vector(recent, home, tz, tracker.features(p.ts))))
 
     end = now if now is not None else last_ts
     if end is not None:

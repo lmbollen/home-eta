@@ -8,7 +8,7 @@ from homeassistant.core import HomeAssistant
 
 from .manager import EtaManager
 
-PLATFORMS = [Platform.SENSOR]
+PLATFORMS = [Platform.BINARY_SENSOR, Platform.SENSOR]
 
 type HomeEtaConfigEntry = ConfigEntry[EtaManager]
 

@@ -7,11 +7,12 @@ from datetime import UTC, datetime, timedelta
 from math import cos, radians, sin
 
 from custom_components.home_eta.core.geo import bearing_deg
-from custom_components.home_eta.core.points import Home, Point
+from custom_components.home_eta.core.points import Home, Point, Zone
 
 HOME = Home(52.0, 5.0, 100)
 TZ = UTC
 M_PER_DEG_LAT = 111_195.0
+WORK_BEARING, WORK_DIST = 60, 4000
 
 
 def offset(lat: float, lon: float, bearing: float, dist_m: float) -> tuple[float, float]:
@@ -47,7 +48,7 @@ def stay(t: float, at: tuple[float, float], until: float, step_s: float = 1800):
 def history(days: int = 30, seed: int = 1) -> list[Point]:
     rng = random.Random(seed)
     home = (HOME.lat, HOME.lon)
-    work = offset(*home, 60, 4000)
+    work = offset(*home, WORK_BEARING, WORK_DIST)
     start = datetime(2026, 11, 2, tzinfo=TZ)  # a Monday
     pts: list[Point] = []
     for d in range(days):
@@ -66,3 +67,8 @@ def history(days: int = 30, seed: int = 1) -> list[Point]:
         pts += ret
         pts.append(Point(t, *home, 0.0, None, 10))
     return pts
+
+
+def zones() -> list[Zone]:
+    work = offset(HOME.lat, HOME.lon, WORK_BEARING, WORK_DIST)
+    return [Zone("zone.home", HOME.lat, HOME.lon, HOME.radius_m), Zone("zone.work", *work, 150)]

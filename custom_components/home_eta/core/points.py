@@ -52,3 +52,16 @@ class Home:
 
     def contains(self, p: Point) -> bool:
         return self.distance_m(p) <= self.radius_m
+
+
+@dataclass(frozen=True, slots=True)
+class Zone:
+    """A Home Assistant zone (home, work, school, ...)."""
+
+    entity_id: str
+    lat: float
+    lon: float
+    radius_m: float
+
+    def contains(self, p: Point) -> bool:
+        return haversine_m(self.lat, self.lon, p.lat, p.lon) <= self.radius_m
