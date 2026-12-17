@@ -21,6 +21,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from custom_components.home_eta.core.features import IDX  # noqa: E402
+from custom_components.home_eta.core.gbdt import group_folds  # noqa: E402
 from custom_components.home_eta.core.model import HORIZON_MIN, _classifier, _regressor, heuristic  # noqa: E402
 from custom_components.home_eta.core.points import Home, Point, Zone  # noqa: E402
 from custom_components.home_eta.core.trips import build_samples  # noqa: E402
@@ -91,8 +92,6 @@ def load_points(tracker: str) -> list[Point]:
 
 
 def cross_validate(X, y, groups, drop: tuple[str, ...]):
-    from sklearn.model_selection import GroupKFold
-
     X = X.copy()
     for g in drop:
         for name in GROUPS[g]:
@@ -100,12 +99,12 @@ def cross_validate(X, y, groups, drop: tuple[str, ...]):
     t = (y < HORIZON_MIN).astype(int)
     pred = np.empty(len(y))
     proba = np.empty(len(y))
-    for train, test in GroupKFold(n_splits=min(5, len(set(groups)))).split(X, y, groups):
+    for train, test in group_folds(groups, min(5, len(set(groups)))):
         pred[test] = np.clip(_regressor(0.5).fit(X[train], y[train]).predict(X[test]), 0, CAP_MIN)
         late = np.array([heuristic(x, CAP_MIN)[2] for x in X[test]])
         pred[test] = np.minimum(pred[test], late)
         if len(set(t[train])) == 2:
-            proba[test] = _classifier().fit(X[train], t[train]).predict_proba(X[test])[:, 1]
+            proba[test] = _classifier().fit(X[train], t[train]).predict_proba(X[test])
         else:
             proba[test] = t[train][0]
     return pred, proba
@@ -115,9 +114,13 @@ def report(name: str, y, pred, proba) -> None:
     t = (y < HORIZON_MIN).astype(int)
     near = y < 15
     mid = (y >= 15) & (y < HORIZON_MIN)
+
+    def band(mask):
+        return float(np.abs(pred - y)[mask].mean()) if mask.any() else float("nan")
+
     print(
-        f"  {name:26s} MAE all {np.abs(pred - y).mean():5.1f}  <15 min {np.abs(pred - y)[near].mean():5.1f}"
-        f"  15-{HORIZON_MIN} min {np.abs(pred - y)[mid].mean():5.1f}"
+        f"  {name:26s} MAE all {np.abs(pred - y).mean():5.1f}  <15 min {band(near):5.1f}"
+        f"  15-{HORIZON_MIN} min {band(mid):5.1f}"
         f"  | heading home: Brier {((proba - t) ** 2).mean():.3f}  accuracy {((proba >= 0.5) == t).mean():.0%}"
     )
 

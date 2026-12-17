@@ -14,6 +14,12 @@ KEEP_DAYS = 365
 BACKFILL_DAYS = 30
 """On first start, how far back to read the recorder's history (it usually keeps only 10 days)."""
 
+REFRESH_S = 60
+"""How often the sensors count the ETA down between location reports."""
+
+STALE_S = 30 * 60
+"""Without a location report for this long (and not home), the ETA becomes unknown."""
+
 STORAGE_VERSION = 1
 SAVE_DELAY_S = 120
 

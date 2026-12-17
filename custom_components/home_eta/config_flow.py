@@ -46,8 +46,11 @@ class HomeEtaConfigFlow(ConfigFlow, domain=DOMAIN):
 
 class HomeEtaOptionsFlow(OptionsFlow):
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        if user_input is not None and user_input.get(CONF_PERSONS):
-            return self.async_create_entry(data=user_input)
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            if user_input.get(CONF_PERSONS):
+                return self.async_create_entry(data=user_input)
+            errors[CONF_PERSONS] = "no_persons"
         current = self.config_entry.options.get(CONF_PERSONS, self.config_entry.data[CONF_PERSONS])
         schema = vol.Schema({vol.Required(CONF_PERSONS, default=current): PERSONS_SELECTOR})
-        return self.async_show_form(step_id="init", data_schema=schema)
+        return self.async_show_form(step_id="init", data_schema=schema, errors=errors)

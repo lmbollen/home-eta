@@ -1,14 +1,21 @@
 {
   "domain": "home_eta",
   "name": "Home ETA",
-  "after_dependencies": ["recorder"],
-  "codeowners": ["@lmbollen"],
+  "after_dependencies": [
+    "recorder"
+  ],
+  "codeowners": [
+    "@lmbollen"
+  ],
   "config_flow": true,
-  "dependencies": ["person", "zone"],
+  "dependencies": [
+    "person",
+    "zone"
+  ],
   "documentation": "https://github.com/lmbollen/home-eta",
   "integration_type": "service",
   "iot_class": "calculated",
   "issue_tracker": "https://github.com/lmbollen/home-eta/issues",
-  "requirements": ["scikit-learn>=1.6"],
-  "version": "0.1.0"
+  "requirements": [],
+  "version": "0.2.0"
 }

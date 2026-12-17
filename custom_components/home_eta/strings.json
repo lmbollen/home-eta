@@ -24,6 +24,9 @@
           "persons": "Persons"
         }
       }
+    },
+    "error": {
+      "no_persons": "Select one or more persons."
     }
   }
 }

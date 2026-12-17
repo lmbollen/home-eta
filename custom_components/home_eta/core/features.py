@@ -26,6 +26,9 @@ MIN_SPAN_S = 30
 MAX_ACCURACY_M = 250
 """Points with a worse reported GPS accuracy are ignored."""
 
+MIN_NOISE_M = 10
+"""Smallest GPS error assumed when a point reports no (or a better) accuracy."""
+
 MIN_MOVE_M = 20
 """A position change smaller than this gives no usable direction."""
 
@@ -95,7 +98,14 @@ def feature_vector(
 
     first = pts[0]
     span = p.ts - first.ts
-    approach_pos = (home.distance_m(first) - dist_m) / span if span >= MIN_SPAN_S else nan
+    if span < MIN_SPAN_S:
+        approach_pos = nan
+    elif _within_noise(first, p):
+        # A position change that GPS jitter alone can explain. (A reported speed of 0 does not count as
+        # standing still here: phones often report 0 while moving, e.g. for network-based fixes.)
+        approach_pos = 0.0
+    else:
+        approach_pos = (home.distance_m(first) - dist_m) / span
 
     radial, sideways, h_cos, h_sin = [], [], [], []
     for prev, q in zip([None, *pts[:-1]], pts, strict=True):
@@ -130,6 +140,33 @@ def feature_vector(
         float(t.weekday()),
         *zone_features,
     ]
+
+
+def _within_noise(a: Point, b: Point) -> bool:
+    """Whether the move from a to b is within twice the reported GPS accuracy."""
+    noise = 2 * max(a.accuracy or MIN_NOISE_M, b.accuracy or MIN_NOISE_M, MIN_NOISE_M)
+    return haversine_m(a.lat, a.lon, b.lat, b.lon) < noise
+
+
+def recent_away(points: Sequence[Point], home: Home) -> list[Point]:
+    """The usable points since the last one at home, within MAX_LOOKBACK_S of the last point.
+
+    This is the window that feature_vector() gets, both in training (trips.py) and live.
+    """
+    out: list[Point] = []
+    if not points:
+        return out
+    end = points[-1].ts
+    for p in reversed(points):
+        if end - p.ts > MAX_LOOKBACK_S:
+            break
+        if not usable(p):
+            continue
+        if home.contains(p):
+            break
+        out.append(p)
+    out.reverse()
+    return out
 
 
 def _median(xs: list[float]) -> float:

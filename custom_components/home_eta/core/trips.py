@@ -13,9 +13,12 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import tzinfo
 
-from .features import WINDOW_S, feature_vector, usable
+from .features import feature_vector, recent_away, usable
 from .points import Home, Point, Zone
 from .zones import ZoneTracker
+
+MAX_GAP_S = 30 * 60
+"""A first report at home after a silence longer than this does not give a usable arrival time."""
 
 
 @dataclass(slots=True)
@@ -62,11 +65,15 @@ def build_samples(
     for p in points:
         if not usable(p):
             continue
+        gap = None if last_ts is None else p.ts - last_ts
         last_ts = p.ts
         tracker.update(p)
         if home.contains(p):
-            for ts, x in pending:
-                out.add(x, min((p.ts - ts) / 60, cap_min), trip)
+            # After a long silence the arrival happened somewhere in the gap: the labels would be too
+            # long, so those samples are dropped.
+            if gap is None or gap <= MAX_GAP_S:
+                for ts, x in pending:
+                    out.add(x, min((p.ts - ts) / 60, cap_min), trip)
             pending.clear()
             recent.clear()
             away = False
@@ -75,12 +82,12 @@ def build_samples(
             trip += 1
             away = True
         recent.append(p)
-        while len(recent) > 2 and p.ts - recent[1].ts > WINDOW_S:
-            recent.pop(0)
+        del recent[:-64]
         while pending and p.ts - pending[0][0] >= cap_s:
             _, x = pending.pop(0)
             out.add(x, cap_min, trip)
-        pending.append((p.ts, feature_vector(recent, home, tz, tracker.features(p.ts))))
+        # The same window as live prediction (manager.py) uses.
+        pending.append((p.ts, feature_vector(recent_away(recent, home), home, tz, tracker.features(p.ts))))
 
     end = now if now is not None else last_ts
     if end is not None:

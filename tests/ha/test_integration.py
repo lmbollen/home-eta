@@ -7,6 +7,7 @@ import pytest
 from homeassistant import config_entries
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
@@ -111,6 +112,7 @@ async def test_sensor_follows_person(hass: HomeAssistant, zone, freezer) -> None
     await hass.async_block_till_done()
     assert float(hass.states.get(sensor).state) == 0
     assert hass.states.get("sensor.alex_status").state == "Home"
+    assert hass.states.get("binary_sensor.alex_heading_home").state == "on"
 
     # Retraining keeps working with too little data.
     await entry.runtime_data.async_retrain()
@@ -159,3 +161,107 @@ async def test_nightly_retrain_is_scheduled(hass: HomeAssistant, zone, freezer) 
         async_fire_time_changed(hass, night)
         await hass.async_block_till_done()
     assert retrain.await_count == 1
+
+
+def _report(hass: HomeAssistant, lat: float, lon: float, state: str = "not_home", speed: float = 5.0) -> None:
+    hass.states.async_set(
+        TRACKER,
+        state,
+        {"latitude": lat, "longitude": lon, "speed": speed, "course": 270.0, "gps_accuracy": 10},
+    )
+    hass.states.async_set(
+        PERSON,
+        state,
+        {"friendly_name": "Alex", "latitude": lat, "longitude": lon, "source": TRACKER, "gps_accuracy": 10},
+    )
+
+
+async def _setup(hass: HomeAssistant, persons=(PERSON,)) -> MockConfigEntry:
+    entry = MockConfigEntry(domain=DOMAIN, data={"zone": "zone.home", "persons": list(persons)})
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    return entry
+
+
+async def _ride_home(hass: HomeAssistant, freezer, home) -> None:
+    for dist in (3000, 2700, 2400):
+        freezer.tick(timedelta(seconds=60))
+        _report(hass, *offset(*home, 90, dist))
+        await hass.async_block_till_done()
+
+
+async def test_eta_counts_down_and_expires(hass: HomeAssistant, zone, freezer) -> None:
+    home = (zone.attributes["latitude"], zone.attributes["longitude"])
+    _report(hass, *home, state="home")
+    await _setup(hass)
+    await _ride_home(hass, freezer, home)
+    first = float(hass.states.get("sensor.alex_eta").state)
+
+    # No new report for two minutes: the ETA counts down by itself.
+    freezer.tick(timedelta(minutes=2))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert float(hass.states.get("sensor.alex_eta").state) == pytest.approx(first - 2, abs=0.2)
+
+    # The phone goes quiet for half an hour: no more claims about heading home.
+    freezer.tick(timedelta(minutes=30))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.alex_eta").state == "unknown"
+    assert hass.states.get("binary_sensor.alex_heading_home").state == "unknown"
+    assert hass.states.get("sensor.alex_status").state == "Away"
+
+
+async def test_eta_unknown_when_not_heading_home(hass: HomeAssistant, zone, freezer) -> None:
+    home = (zone.attributes["latitude"], zone.attributes["longitude"])
+    _report(hass, *home, state="home")
+    await _setup(hass)
+    for _ in range(2):
+        freezer.tick(timedelta(seconds=120))
+        _report(hass, *offset(*home, 0, 5000), speed=0.0)
+        await hass.async_block_till_done()
+    assert hass.states.get("sensor.alex_eta").state == "unknown"
+    assert hass.states.get("binary_sensor.alex_heading_home").state == "off"
+
+
+async def test_points_survive_a_reload_and_removal_deletes_them(
+    hass: HomeAssistant, zone, freezer, hass_storage
+) -> None:
+    home = (zone.attributes["latitude"], zone.attributes["longitude"])
+    _report(hass, *home, state="home")
+    entry = await _setup(hass)
+    await _ride_home(hass, freezer, home)
+    count = len(entry.runtime_data.people[PERSON].points)
+    assert count >= 3
+
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert len(entry.runtime_data.people[PERSON].points) == count
+    key = f"{DOMAIN}.{entry.entry_id}"
+    assert key in hass_storage
+    assert hass_storage[key]["data"]["backfilled"] == [PERSON]
+
+    assert await hass.config_entries.async_remove(entry.entry_id)
+    await hass.async_block_till_done()
+    assert key not in hass_storage
+
+
+async def test_options_flow_changes_people(hass: HomeAssistant, zone) -> None:
+    other = "person.sam"
+    hass.states.async_set(PERSON, "home", {"friendly_name": "Alex"})
+    hass.states.async_set(other, "home", {"friendly_name": "Sam"})
+    entry = await _setup(hass, persons=(PERSON, other))
+    assert hass.states.get("sensor.sam_eta") is not None
+
+    flow = await hass.config_entries.options.async_init(entry.entry_id)
+    flow = await hass.config_entries.options.async_configure(flow["flow_id"], {"persons": []})
+    assert flow["errors"] == {"persons": "no_persons"}
+    flow = await hass.config_entries.options.async_configure(flow["flow_id"], {"persons": [PERSON]})
+    assert flow["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+
+    assert list(entry.runtime_data.people) == [PERSON]
+    registry = er.async_get(hass)
+    assert registry.async_get("sensor.sam_eta") is None
+    assert registry.async_get("sensor.alex_eta") is not None

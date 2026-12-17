@@ -6,8 +6,8 @@ name = "home-eta-dev"
 version = "0.1.0"
 requires-python = ">=3.13"
 dependencies = [
+    # Home Assistant itself ships numpy; the integration needs nothing else.
     "numpy>=2.0",
-    "scikit-learn>=1.6",
 ]
 
 [dependency-groups]
@@ -17,6 +17,8 @@ dev = [
     # Home Assistant test harness (pins a Home Assistant release; needs Python 3.14)
     "pytest-homeassistant-custom-component; python_full_version >= '3.14.2'",
     "ruff>=0.8",
+    # Only to cross-check the numpy gradient boosting in core/gbdt.py against scikit-learn in tests
+    "scikit-learn>=1.6",
 ]
 
 [tool.uv]

@@ -17,6 +17,8 @@ It learns this time from the location history of each person.
 - The model trains again at start and each night at 03:30.
 - The integration keeps one year of location history. The recorder usually keeps only 10 days.
 - All calculations occur in Home Assistant. No location data goes to an external service.
+- No extra Python packages. The model uses only numpy, which Home Assistant contains.
+- When you remove the integration, it deletes its stored location history.
 
 ## How the model learns
 
@@ -25,15 +27,15 @@ When the person arrives in the home zone, the integration labels each report of 
 The label is the time from that report until the arrival.
 The maximum label is 180 minutes. A label of 180 minutes means "not on the way home".
 
-The model has two parts. Both parts are gradient-boosted tree models from scikit-learn.
+The model has two parts. Both parts are gradient-boosted tree models (`core/gbdt.py`, numpy only).
 
-- The ETA part (`HistGradientBoostingRegressor`) uses quantile loss to give the early, typical and
-  late estimates.
-- The confidence part (`HistGradientBoostingClassifier`) gives the probability that the person is
-  home in 60 minutes or less. When this probability is 0.5 or more, the person is "heading home".
+- The ETA part uses quantile loss to give the early, typical and late estimates.
+- The confidence part gives the probability that the person is home in 60 minutes or less.
+  When this probability is 0.5 or more, the person is "heading home".
 
 The integration tests each part on trips that it did not train on.
 If a part is less accurate than the fallback, the integration uses the fallback for that part.
+The ETA part must also be as accurate as the fallback on the reports before an arrival.
 
 ### Inputs
 
@@ -54,11 +56,17 @@ This prevents an incorrect "not on the way home" at a time of day that the model
 
 ## Sensors
 
+The integration makes one device for each person. Each device has three entities.
+
+Between two location reports, the ETA decreases by one minute each minute.
+If there is no location report for 30 minutes and the person is not home, the ETA and the
+"heading home" value become unknown.
+
 ### ETA sensor
 
 `sensor.<person>_eta` shows the minutes until the person is home.
 The value is 0 when the person is home.
-The maximum value is 180.
+The value is unknown when the person is not on the way home.
 
 | Attribute | Description |
 |---|---|
@@ -72,7 +80,7 @@ The maximum value is 180.
 | `uses_model` | `true` if the ETA comes from the model |
 | `uses_classifier` | `true` if the confidence comes from the model |
 | `model_mae_min`, `heuristic_mae_min` | Mean error of the ETA from the model and from the fallback, in minutes |
-| `classifier_brier`, `heuristic_error_rate` | Error of the confidence from the model and from the fallback (0 is best) |
+| `classifier_error_rate`, `heuristic_error_rate` | Part of wrong "heading home" values from the model and from the fallback (0 is best) |
 | `training_note` | Which parts of the model the integration uses |
 
 ### Heading home sensor

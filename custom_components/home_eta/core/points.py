@@ -51,7 +51,8 @@ class Home:
         return haversine_m(self.lat, self.lon, p.lat, p.lon)
 
     def contains(self, p: Point) -> bool:
-        return self.distance_m(p) <= self.radius_m
+        """In the zone, allowing for the reported GPS accuracy (as Home Assistant's zones do)."""
+        return self.distance_m(p) - (p.accuracy or 0.0) <= self.radius_m
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,4 +65,5 @@ class Zone:
     radius_m: float
 
     def contains(self, p: Point) -> bool:
-        return haversine_m(self.lat, self.lon, p.lat, p.lon) <= self.radius_m
+        """In the zone, allowing for the reported GPS accuracy (as Home Assistant's zones do)."""
+        return haversine_m(self.lat, self.lon, p.lat, p.lon) - (p.accuracy or 0.0) <= self.radius_m

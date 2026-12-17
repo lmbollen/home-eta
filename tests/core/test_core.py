@@ -78,7 +78,6 @@ def test_model_too_little_data_uses_heuristic():
 
 
 def test_model_learns_commute():
-    pytest.importorskip("sklearn")
     pts = history(days=40)
     m = EtaModel(CAP)
     r = m.fit(build_samples(pts, HOME, cap_min=CAP, tz=TZ))
@@ -100,7 +99,6 @@ def test_model_learns_commute():
 
 
 def test_model_knows_when_not_heading_home():
-    pytest.importorskip("sklearn")
     m = EtaModel(CAP)
     m.fit(build_samples(history(days=40), HOME, cap_min=CAP, tz=TZ))
     work = offset(HOME.lat, HOME.lon, 60, 4000)
@@ -147,11 +145,10 @@ def test_zone_tracker():
 
 
 def test_confidence():
-    pytest.importorskip("sklearn")
     m = EtaModel(CAP, zones())
     r = m.fit(build_samples(history(days=40), HOME, cap_min=CAP, tz=TZ, zones=m.zones))
     assert r.uses_classifier, r
-    assert r.classifier_brier < r.heuristic_error_rate
+    assert r.classifier_error_rate < r.heuristic_error_rate
 
     work = offset(HOME.lat, HOME.lon, 60, 4000)
     tracker = ZoneTracker(m.zones)
@@ -170,3 +167,46 @@ def test_confidence():
     p = m.predict(feature_vector(ride_pts[:6], HOME, TZ, tracker.features(ride_pts[5].ts)))
     assert p.confidence > 0.8 and p.heading_home
     assert p.minutes < HORIZON_MIN
+
+
+def test_gps_jitter_is_not_movement():
+    near = offset(HOME.lat, HOME.lon, 0, 2000)
+    jump = offset(HOME.lat, HOME.lon, 0, 1940)  # 60 m closer, within the 60 m accuracy
+    pts = [Point(0, *near, 0.0, None, 60), Point(40, *jump, 0.0, None, 60)]
+    f = feature_vector(pts, HOME, TZ)
+    assert f[IDX["approach_pos_ms"]] == 0
+    assert heuristic(f, CAP) == (CAP, CAP, CAP)
+    # The same jump without a reported speed, but with poor accuracy, is still noise.
+    pts = [Point(0, *near, None, None, 60), Point(40, *jump, None, None, 60)]
+    assert feature_vector(pts, HOME, TZ)[IDX["approach_pos_ms"]] == 0
+
+
+def test_home_uses_gps_accuracy():
+    p = Point(0, *offset(HOME.lat, HOME.lon, 0, 150), accuracy=80)
+    assert HOME.contains(p)
+    assert not HOME.contains(Point(0, *offset(HOME.lat, HOME.lon, 0, 150), accuracy=20))
+
+
+def test_first_point_after_leaving_home_ignores_home_points():
+    from custom_components.home_eta.core.features import recent_away
+
+    pts = [Point(0, HOME.lat, HOME.lon), Point(120, *offset(HOME.lat, HOME.lon, 0, 500), 4.0, 0.0, 10)]
+    assert recent_away(pts, HOME) == pts[1:]
+    s = build_samples([*pts, Point(600, HOME.lat, HOME.lon)], HOME, cap_min=CAP)
+    assert isnan(s.X[0][IDX["approach_pos_ms"]])
+
+
+def test_arrival_after_a_long_gap_gives_no_labels():
+    far = offset(HOME.lat, HOME.lon, 0, 3000)
+    pts = [Point(0, *far, 0.0), Point(300, *far, 0.0), Point(300 + 3 * 3600, HOME.lat, HOME.lon)]
+    assert len(build_samples(pts, HOME, cap_min=CAP)) == 0
+
+
+def test_sparse_reports_without_speed_or_course():
+    """Real phones report every few minutes, often without speed or course."""
+    pts = [p for i, p in enumerate(history(days=40)) if i % 10 == 0 or p.speed == 0.0]
+    bare = [Point(p.ts, p.lat, p.lon, accuracy=p.accuracy) for p in pts]
+    m = EtaModel(CAP, zones())
+    r = m.fit(build_samples(bare, HOME, cap_min=CAP, tz=TZ, zones=m.zones))
+    assert r.trips >= 30
+    assert r.model_mae is not None and r.heuristic_mae is not None
