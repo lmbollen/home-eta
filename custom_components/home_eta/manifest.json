@@ -5,10 +5,10 @@
   "codeowners": ["@lmbollen"],
   "config_flow": true,
   "dependencies": ["person", "zone"],
-  "documentation": "https://github.com/lmbollen/ha-eta-estimate",
+  "documentation": "https://github.com/lmbollen/home-eta",
   "integration_type": "service",
   "iot_class": "calculated",
-  "issue_tracker": "https://github.com/lmbollen/ha-eta-estimate/issues",
+  "issue_tracker": "https://github.com/lmbollen/home-eta/issues",
   "requirements": ["scikit-learn>=1.6"],
   "version": "0.1.0"
 }
