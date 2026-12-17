@@ -1,8 +1,9 @@
-"""Train and evaluate the ETA model offline on a Home Assistant instance's recorded location history.
+"""Train and test the ETA model with the recorded location history of a Home Assistant instance.
 
     HA_URL=http://homeassistant.local:8123 HA_TOKEN=... uv run python tools/evaluate.py device_tracker.phone [...]
 
-Prints only aggregate numbers (trips, sample counts, cross-validated errors), never locations.
+The tool shows only totals: the number of trips, the number of samples and the cross-validated errors.
+It does not show locations.
 """
 
 from __future__ import annotations

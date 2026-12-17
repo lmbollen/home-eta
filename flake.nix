@@ -1,5 +1,5 @@
 {
-  description = "home_eta: Home Assistant integration that learns when you will be home";
+  description = "home_eta: Home Assistant integration that learns the time until each person arrives home";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-25.11";
 

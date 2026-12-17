@@ -3,25 +3,25 @@
     "step": {
       "user": {
         "title": "Home ETA",
-        "description": "Learns from your location history how long it takes each person to get home.",
+        "description": "This integration calculates the time until each person arrives home. It learns this time from the location history of each person.",
         "data": {
           "zone": "Home zone",
-          "persons": "People"
+          "persons": "Persons"
         }
       }
     },
     "error": {
-      "no_persons": "Pick at least one person."
+      "no_persons": "Select one or more persons."
     },
     "abort": {
-      "already_configured": "ETAs to this zone are already set up."
+      "already_configured": "This zone has a Home ETA configuration already."
     }
   },
   "options": {
     "step": {
       "init": {
         "data": {
-          "persons": "People"
+          "persons": "Persons"
         }
       }
     }
