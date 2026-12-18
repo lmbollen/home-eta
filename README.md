@@ -61,7 +61,9 @@ This prevents an incorrect "not on the way home" at a time of day that the model
 
 ## Sensors
 
-The integration makes one device for each person. Each device has five entities.
+The integration makes one device for each person. Each device has four main entities and six diagnostic
+entities. The diagnostic entities are on the device page (**Settings > Devices & services > Devices**),
+in the "Diagnostic" section. They are not on dashboards by default.
 
 The sensors change only when a new location report of that person arrives.
 Between two location reports, the values stay the same.
@@ -82,12 +84,6 @@ The value is unknown when the person is not on the way home.
 | `confidence` | Probability that the person is home in 60 minutes or less. Empty when the integration uses the fallback |
 | `method` | `model`, `heuristic` (the fallback) or `home` |
 | `distance_km` | Distance from home, in kilometres |
-| `trips_learned` | Number of trips in the training data |
-| `uses_model` | `true` if the ETA comes from the model |
-| `uses_classifier` | `true` if the confidence comes from the model |
-| `model_mae_min`, `heuristic_mae_min` | Mean error of the ETA from the model and from the fallback, in minutes |
-| `classifier_error_rate`, `heuristic_error_rate` | Part of wrong "heading home" values from the model and from the fallback (0 is best) |
-| `training_note` | Which parts of the model the integration uses |
 
 ### Travel time sensor
 
@@ -100,12 +96,23 @@ arrival. Its inputs are the distance from home, the side of home, the time of da
 Until the model is more accurate than a simple estimate, the sensor uses the simple estimate:
 distance × 1.3 divided by the usual speed of the person on the way home.
 
-| Attribute | Description |
-|---|---|
-| `speed_kmh` | Usual speed of the person on the way home (default 16 km/h, until 3 trips are known) |
-| `uses_model` | `true` if the value comes from the model |
-| `model_mae_min`, `baseline_mae_min` | Mean error of the model and of the simple estimate, in minutes |
-| `trips_learned`, `samples` | Trips and location reports in the training data |
+### Diagnostic entities
+
+| Entity | Shows | Updates |
+|---|---|---|
+| ETA error | Real mean error of the reported ETAs over the last 20 arrivals (see below) | At each arrival home |
+| Model ETA error | Mean ETA error of the model in the training tests. Attribute: the error of the fallback | After each training |
+| Model heading home error | Part of wrong "heading home" values of the model in the training tests, in %. Attribute: the fallback | After each training |
+| Model travel time error | Mean travel time error of the model in the training tests. Attributes: the fallback, the usual speed home | After each training |
+| Trips learned | Number of trips in the training data. Attributes: samples, stored location reports | After each training |
+| Last trained | Time of the last training. Attribute: which parts of the model the integration uses | After each training |
+
+The attribute `uses_model` tells if the sensor uses the model (`true`) or the fallback (`false`).
+The training values are estimates from tests on old trips. The ETA error measures the values that the
+sensors really showed.
+
+For all values in one file, including each scored arrival, open the integration and select
+**Download diagnostics**. The file does not contain locations.
 
 ### ETA error sensor (live accuracy)
 
@@ -114,9 +121,6 @@ When a person arrives home, the integration compares the ETAs that it reported i
 the arrival with the real arrival time.
 The value is the mean error in minutes over the last 20 arrivals.
 The value changes only at an arrival. Its history shows if the model becomes better.
-
-The training values (`model_mae_min` and others on the ETA sensor) are estimates from tests on old trips.
-This sensor measures the values that the sensors really showed.
 
 | Attribute | Description |
 |---|---|

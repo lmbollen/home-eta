@@ -31,6 +31,11 @@ THIN_M = 10
 """A new point closer than THIN_S seconds and THIN_M metres to the previous one is dropped."""
 
 
+def signal_trained(entry_id: str, person_id: str) -> str:
+    """Sent when a person's models were retrained (only the diagnostic sensors listen)."""
+    return f"{DOMAIN}_{entry_id}_{person_id}_trained"
+
+
 def signal_update(entry_id: str, person_id: str) -> str:
     """Sent when one person's prediction changes: a new location report, or the prediction expired."""
     return f"{DOMAIN}_{entry_id}_{person_id}_update"

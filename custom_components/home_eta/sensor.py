@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
 from homeassistant.const import (
+    PERCENTAGE,
     STATE_HOME,
     STATE_NOT_HOME,
     STATE_UNAVAILABLE,
@@ -20,10 +23,11 @@ from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.util import dt as dt_util
 
 from . import HomeEtaConfigEntry
-from .const import ACCURACY_TRIPS
+from .const import ACCURACY_TRIPS, signal_trained
 from .core.accuracy import Summary, summarise
 from .core.model import HORIZON_MIN
 from .entity import PersonEntity
+from .manager import EtaManager, PersonData
 
 
 async def async_setup_entry(
@@ -38,6 +42,7 @@ async def async_setup_entry(
             StatusSensor(manager, person),
             TravelTimeSensor(manager, person),
             AccuracySensor(manager, person),
+            *(TrainingSensor(manager, person, d) for d in TRAINING_SENSORS),
         )
     )
 
@@ -51,22 +56,6 @@ class EtaSensor(PersonEntity, SensorEntity):
     _attr_native_unit_of_measurement = UnitOfTime.MINUTES
     _attr_suggested_display_precision = 0
     _attr_icon = "mdi:home-clock"
-    # Training statistics change once a day; keep them out of every recorded state.
-    _unrecorded_attributes = frozenset(
-        {
-            "trips_learned",
-            "samples",
-            "uses_model",
-            "uses_classifier",
-            "training_note",
-            "model_mae_min",
-            "heuristic_mae_min",
-            "classifier_error_rate",
-            "classifier_brier",
-            "heuristic_error_rate",
-            "last_trained",
-        }
-    )
 
     @property
     def native_value(self) -> float | None:
@@ -78,19 +67,7 @@ class EtaSensor(PersonEntity, SensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         p = self._manager.current(self._person)
-        r = self._person.report
         attrs: dict[str, Any] = {
-            "trips_learned": r.trips,
-            "samples": r.samples,
-            "uses_model": r.uses_model,
-            "uses_classifier": r.uses_classifier,
-            "training_note": r.reason,
-            "model_mae_min": _round(r.model_mae, 1),
-            "heuristic_mae_min": _round(r.heuristic_mae, 1),
-            "classifier_error_rate": _round(r.classifier_error_rate, 3),
-            "classifier_brier": _round(r.classifier_brier, 3),
-            "heuristic_error_rate": _round(r.heuristic_error_rate, 3),
-            "last_trained": self._person.trained_at,
             "distance_km": _round(self._person.distance_km, 1),
             "method": None if p is None else p.method,
             "heading_home": None if p is None else p.heading_home,
@@ -163,26 +140,11 @@ class TravelTimeSensor(PersonEntity, SensorEntity):
     _attr_native_unit_of_measurement = UnitOfTime.MINUTES
     _attr_suggested_display_precision = 0
     _attr_icon = "mdi:map-clock"
-    _unrecorded_attributes = frozenset(
-        {"trips_learned", "samples", "uses_model", "model_mae_min", "baseline_mae_min"}
-    )
 
     @property
     def native_value(self) -> float | None:
         v = self._manager.current_travel(self._person)
         return None if v is None else round(v, 1)
-
-    @property
-    def extra_state_attributes(self) -> dict[str, Any]:
-        r = self._person.travel.report
-        return {
-            "speed_kmh": r.speed_kmh,
-            "trips_learned": r.trips,
-            "samples": r.samples,
-            "uses_model": r.uses_model,
-            "model_mae_min": _round(r.model_mae, 1),
-            "baseline_mae_min": _round(r.baseline_mae, 1),
-        }
 
 
 class AccuracySensor(PersonEntity, SensorEntity):
@@ -217,6 +179,109 @@ class AccuracySensor(PersonEntity, SensorEntity):
             "false_alarms": s.false_alarms,
             "horizon_min": HORIZON_MIN,
         }
+
+
+@dataclass(frozen=True, kw_only=True)
+class TrainingDescription:
+    key: str
+    name: str
+    icon: str
+    value: Callable[[PersonData], Any]
+    attributes: Callable[[PersonData], dict[str, Any]]
+    unit: str | None = None
+    device_class: SensorDeviceClass | None = None
+    state_class: SensorStateClass | None = SensorStateClass.MEASUREMENT
+
+
+def _pct(v: float | None) -> float | None:
+    return None if v is None else round(100 * v, 1)
+
+
+TRAINING_SENSORS: tuple[TrainingDescription, ...] = (
+    TrainingDescription(
+        key="training_eta_error",
+        name="Model ETA error",
+        icon="mdi:chart-bell-curve",
+        unit=UnitOfTime.MINUTES,
+        device_class=SensorDeviceClass.DURATION,
+        value=lambda p: _round(p.report.model_mae, 1),
+        attributes=lambda p: {
+            "fallback_error_min": _round(p.report.heuristic_mae, 1),
+            "uses_model": p.report.uses_model,
+        },
+    ),
+    TrainingDescription(
+        key="training_heading_home_error",
+        name="Model heading home error",
+        icon="mdi:home-alert-outline",
+        unit=PERCENTAGE,
+        value=lambda p: _pct(p.report.classifier_error_rate),
+        attributes=lambda p: {
+            "fallback_error_pct": _pct(p.report.heuristic_error_rate),
+            "brier_score": _round(p.report.classifier_brier, 3),
+            "uses_model": p.report.uses_classifier,
+        },
+    ),
+    TrainingDescription(
+        key="training_travel_error",
+        name="Model travel time error",
+        icon="mdi:map-clock-outline",
+        unit=UnitOfTime.MINUTES,
+        device_class=SensorDeviceClass.DURATION,
+        value=lambda p: _round(p.travel.report.model_mae, 1),
+        attributes=lambda p: {
+            "fallback_error_min": _round(p.travel.report.baseline_mae, 1),
+            "uses_model": p.travel.report.uses_model,
+            "speed_home_kmh": p.travel.report.speed_kmh,
+            "trips": p.travel.report.trips,
+        },
+    ),
+    TrainingDescription(
+        key="trips_learned",
+        name="Trips learned",
+        icon="mdi:counter",
+        value=lambda p: p.report.trips,
+        attributes=lambda p: {"samples": p.report.samples, "locations_stored": len(p.points)},
+    ),
+    TrainingDescription(
+        key="last_trained",
+        name="Last trained",
+        icon="mdi:school-outline",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        state_class=None,
+        value=lambda p: p.trained_at,
+        attributes=lambda p: {"note": p.report.reason},
+    ),
+)
+
+
+class TrainingSensor(PersonEntity, SensorEntity):
+    """How the last training went, on the device page; updated after each training."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, manager: EtaManager, person: PersonData, description: TrainingDescription) -> None:
+        self._key = description.key
+        super().__init__(manager, person)
+        self._description = description
+        self._attr_name = description.name
+        self._attr_icon = description.icon
+        self._attr_native_unit_of_measurement = description.unit
+        self._attr_device_class = description.device_class
+        self._attr_state_class = description.state_class
+        if description.unit == UnitOfTime.MINUTES:
+            self._attr_suggested_display_precision = 1
+
+    def _signal(self) -> str:
+        return signal_trained(self._manager.entry.entry_id, self._person.person_id)
+
+    @property
+    def native_value(self) -> Any:
+        return self._description.value(self._person)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return self._description.attributes(self._person)
 
 
 def _round(v: float | None, digits: int) -> float | None:

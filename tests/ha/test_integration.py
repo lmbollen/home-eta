@@ -113,13 +113,11 @@ async def test_sensor_follows_person(hass: HomeAssistant, zone, freezer) -> None
     before = hass.states.get(sensor)
     await entry.runtime_data.async_retrain()
     await hass.async_block_till_done()
-    assert entry.runtime_data.people[PERSON].report.trips == 1
     assert hass.states.get(sensor).last_updated == before.last_updated
-    freezer.tick(timedelta(seconds=60))
-    _report(hass, *offset(*home, 0, 5), state="home")  # a new report (an identical state is no event)
-    await hass.async_block_till_done()
-    assert hass.states.get(sensor).attributes["trips_learned"] == 1
-    assert hass.states.get(sensor).attributes["uses_model"] is False
+    # The diagnostic sensors on the device page do update right after training.
+    assert hass.states.get("sensor.alex_trips_learned").state == "1"
+    assert hass.states.get("sensor.alex_model_eta_error").attributes["uses_model"] is False
+    assert hass.states.get("sensor.alex_last_trained").state not in ("unknown", "unavailable")
     # Every state must serialise, or the whole REST API and the frontend's event stream break.
     for state in hass.states.async_all():
         json_bytes(state.as_dict())
@@ -351,3 +349,23 @@ async def test_live_accuracy_is_scored_at_arrival(hass: HomeAssistant, zone, fre
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
     assert hass.states.get(sensor).attributes["trips_scored"] == 1
+
+
+async def test_diagnostics_download_has_no_locations(hass: HomeAssistant, zone, freezer) -> None:
+    from custom_components.home_eta.diagnostics import async_get_config_entry_diagnostics
+
+    home = (zone.attributes["latitude"], zone.attributes["longitude"])
+    _report(hass, *home, state="home")
+    entry = await _setup(hass)
+    await _ride_home(hass, freezer, home)
+    freezer.tick(timedelta(minutes=8))
+    _report(hass, *home, state="home")
+    await hass.async_block_till_done()
+
+    diag = await async_get_config_entry_diagnostics(hass, entry)
+    person = diag["people"][PERSON]
+    assert person["locations_stored"] >= 4 and person["trackers"] == [TRACKER]
+    assert len(person["live_accuracy"]["all_trips"]) == 1
+    text = json_bytes(diag).decode()
+    for coordinate in (home[0], home[1]):
+        assert f"{coordinate:.3f}"[:-1] not in text  # no latitudes or longitudes, not even rounded

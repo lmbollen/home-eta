@@ -35,6 +35,7 @@ from .const import (
     STORAGE_VERSION,
     THIN_M,
     THIN_S,
+    signal_trained,
     signal_update,
 )
 from .core.accuracy import Reported, TripScore, score_trip
@@ -364,6 +365,7 @@ class EtaManager:
             person.travel = travel
             person.trained_at = dt_util.utcnow()
             _LOGGER.info("Trained ETA for %s: %s; travel time: %s", person.person_id, report, travel_report)
+            async_dispatcher_send(self.hass, signal_trained(self.entry.entry_id, person.person_id))
             if person.prediction is None:
                 self._update_prediction(person)
                 if person.prediction is not None:  # nothing to report without a location yet

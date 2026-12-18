@@ -32,11 +32,9 @@ class PersonEntity(Entity):
             manufacturer="Home ETA",
         )
 
+    def _signal(self) -> str:
+        """The dispatcher signal this entity updates on: by default a new location report of its person."""
+        return signal_update(self._manager.entry.entry_id, self._person.person_id)
+
     async def async_added_to_hass(self) -> None:
-        self.async_on_remove(
-            async_dispatcher_connect(
-                self.hass,
-                signal_update(self._manager.entry.entry_id, self._person.person_id),
-                self.async_write_ha_state,
-            )
-        )
+        self.async_on_remove(async_dispatcher_connect(self.hass, self._signal(), self.async_write_ha_state))
