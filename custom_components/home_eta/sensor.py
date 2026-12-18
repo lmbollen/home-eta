@@ -5,14 +5,24 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import Any
 
-from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
-from homeassistant.const import STATE_HOME, STATE_NOT_HOME, STATE_UNAVAILABLE, STATE_UNKNOWN, UnitOfTime
+from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
+from homeassistant.const import (
+    STATE_HOME,
+    STATE_NOT_HOME,
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
+    EntityCategory,
+    UnitOfTime,
+)
 from homeassistant.core import Event, EventStateChangedData, HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.util import dt as dt_util
 
 from . import HomeEtaConfigEntry
+from .const import ACCURACY_TRIPS
+from .core.accuracy import Summary, summarise
+from .core.model import HORIZON_MIN
 from .entity import PersonEntity
 
 
@@ -27,6 +37,7 @@ async def async_setup_entry(
             EtaSensor(manager, person),
             StatusSensor(manager, person),
             TravelTimeSensor(manager, person),
+            AccuracySensor(manager, person),
         )
     )
 
@@ -171,6 +182,40 @@ class TravelTimeSensor(PersonEntity, SensorEntity):
             "uses_model": r.uses_model,
             "model_mae_min": _round(r.model_mae, 1),
             "baseline_mae_min": _round(r.baseline_mae, 1),
+        }
+
+
+class AccuracySensor(PersonEntity, SensorEntity):
+    """Live accuracy: mean error of the reported ETAs in the hour before each arrival, last trips.
+
+    Changes only at an arrival home, so its history shows whether the model gets better over time.
+    """
+
+    _key = "eta_accuracy"
+    _attr_name = "ETA error"
+    _attr_device_class = SensorDeviceClass.DURATION
+    _attr_native_unit_of_measurement = UnitOfTime.MINUTES
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_suggested_display_precision = 1
+    _attr_icon = "mdi:target"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def _summary(self) -> Summary:
+        return summarise(self._person.scores, ACCURACY_TRIPS)
+
+    @property
+    def native_value(self) -> float | None:
+        return _round(self._summary().eta_error_min, 1)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        s = self._summary()
+        return {
+            "trips_scored": s.trips,
+            "last_trip_error_min": _round(s.last_trip_error_min, 1),
+            "heading_home_hit_rate": _round(s.hit_rate, 2),
+            "false_alarms": s.false_alarms,
+            "horizon_min": HORIZON_MIN,
         }
 
 

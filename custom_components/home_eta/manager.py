@@ -29,6 +29,7 @@ from .const import (
     CONF_ZONE,
     DOMAIN,
     KEEP_DAYS,
+    KEEP_SCORES,
     SAVE_DELAY_S,
     STALE_S,
     STORAGE_VERSION,
@@ -36,6 +37,7 @@ from .const import (
     THIN_S,
     signal_update,
 )
+from .core.accuracy import Reported, TripScore, score_trip
 from .core.features import feature_vector, recent_away, usable
 from .core.geo import haversine_m
 from .core.model import EtaModel, Prediction, TrainReport
@@ -60,6 +62,8 @@ class PersonData:
     travel: TravelModel = field(default_factory=lambda: TravelModel(CAP_MIN))
     prediction: Prediction | None = None
     travel_min: float | None = None  # minutes home if setting off at the last report; 0 at home
+    reported: list[Reported] = field(default_factory=list)  # predictions reported since leaving home
+    scores: list[TripScore] = field(default_factory=list)  # live accuracy, one per arrival
     predicted_at: float | None = None  # timestamp of the point the prediction was made from
     distance_km: float | None = None
     trained_at: datetime | None = None
@@ -91,19 +95,22 @@ def _num(v: Any) -> float | None:
         return None
 
 
-def _decode(stored: dict[str, Any]) -> tuple[dict[str, list[Point]], set[str]]:
-    """Stored data to points per person (runs in the executor)."""
+def _decode(stored: dict[str, Any]) -> tuple[dict[str, list[Point]], set[str], dict[str, list[TripScore]]]:
+    """Stored data to points and trip scores per person (runs in the executor)."""
     rows = stored.get("points", {})
-    return {pid: [Point.from_row(r) for r in rs] for pid, rs in rows.items()}, set(
-        stored.get("backfilled", [])
-    )
+    points = {pid: [Point.from_row(r) for r in rs] for pid, rs in rows.items()}
+    scores = {pid: [TripScore.from_dict(d) for d in ds] for pid, ds in stored.get("scores", {}).items()}
+    return points, set(stored.get("backfilled", [])), scores
 
 
-def _encode(points: dict[str, list[Point]], backfilled: list[str]) -> dict[str, Any]:
-    """Points per person to storable data (runs in the executor)."""
+def _encode(
+    points: dict[str, list[Point]], backfilled: list[str], scores: dict[str, list[TripScore]]
+) -> dict[str, Any]:
+    """Points and trip scores per person to storable data (runs in the executor)."""
     return {
         "points": {pid: [p.to_row() for p in pts] for pid, pts in points.items()},
         "backfilled": backfilled,
+        "scores": {pid: [s.to_dict() for s in ss] for pid, ss in scores.items()},
     }
 
 
@@ -131,10 +138,11 @@ class EtaManager:
 
     async def async_start(self) -> None:
         stored = await self._store.async_load() or {}
-        points, backfilled = await self.hass.async_add_executor_job(_decode, stored)
+        points, backfilled, scores = await self.hass.async_add_executor_job(_decode, stored)
         for pid, person in self.people.items():
             person.points = points.get(pid, [])
             person.backfilled = pid in backfilled
+            person.scores = scores.get(pid, [])
         self._subscribe_trackers()
         self._unsubs += [
             async_track_state_change_event(self.hass, list(self.people), self._async_on_person_change),
@@ -299,6 +307,7 @@ class EtaManager:
         if p is None or not self._append(person, p):
             return
         self._update_prediction(person)
+        self._track_accuracy(person)
         self._schedule_save()
         async_dispatcher_send(self.hass, signal_update(self.entry.entry_id, person.person_id))
 
@@ -321,7 +330,8 @@ class EtaManager:
         # A shallow copy is cheap here; turning up to a year of points into rows happens in the executor.
         snapshot = {pid: list(person.points) for pid, person in self.people.items()}
         backfilled = [pid for pid, person in self.people.items() if person.backfilled]
-        data = await self.hass.async_add_executor_job(_encode, snapshot, backfilled)
+        scores = {pid: list(person.scores) for pid, person in self.people.items()}
+        data = await self.hass.async_add_executor_job(_encode, snapshot, backfilled, scores)
         await self._store.async_save(data)
 
     # --- model -----------------------------------------------------------------------------------
@@ -399,6 +409,22 @@ class EtaManager:
         if dt_util.utcnow().timestamp() - person.predicted_at >= STALE_S:
             return None
         return p
+
+    def _track_accuracy(self, person: PersonData) -> None:
+        """Keep what was reported while away; score it when the person arrives home."""
+        pred, ts = person.prediction, person.predicted_at
+        if pred is None or ts is None:
+            return
+        if pred.method == "home":
+            if person.reported and (score := score_trip(person.reported, ts)) is not None:
+                person.scores = [*person.scores, score][-KEEP_SCORES:]
+                _LOGGER.debug("Live ETA accuracy for %s: %s", person.person_id, score)
+            person.reported = []
+            return
+        minutes = pred.minutes if pred.heading_home else None
+        person.reported.append(Reported(ts, minutes, pred.heading_home, pred.method))
+        # Reports older than the cap can no longer be scored usefully.
+        person.reported = [r for r in person.reported if ts - r.ts <= CAP_MIN * 60]
 
     def current_travel(self, person: PersonData) -> float | None:
         """Travel time from the last location report; None once that report is STALE_S old."""

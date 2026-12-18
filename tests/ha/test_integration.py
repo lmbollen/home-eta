@@ -326,3 +326,28 @@ async def test_router_trackers_are_ignored(hass: HomeAssistant, zone) -> None:
     )
     entry = await _setup(hass)
     assert entry.runtime_data.trackers_of(PERSON) == [TRACKER]
+
+
+async def test_live_accuracy_is_scored_at_arrival(hass: HomeAssistant, zone, freezer) -> None:
+    home = (zone.attributes["latitude"], zone.attributes["longitude"])
+    _report(hass, *home, state="home")
+    entry = await _setup(hass)
+    sensor = "sensor.alex_eta_error"
+    assert hass.states.get(sensor).state == "unknown"
+
+    await _ride_home(hass, freezer, home)  # reports at 3.0, 2.7 and 2.4 km, one minute apart
+    eta = float(hass.states.get("sensor.alex_eta").state)
+    freezer.tick(timedelta(minutes=8))
+    _report(hass, *home, state="home")
+    await hass.async_block_till_done()
+
+    state = hass.states.get(sensor)
+    assert state.attributes["trips_scored"] == 1
+    assert state.attributes["heading_home_hit_rate"] == 1.0
+    # The last report said `eta` minutes and the arrival came 8 minutes later.
+    assert float(state.state) >= abs(eta - 8) / 3
+    assert hass.states.get(sensor).attributes["last_trip_error_min"] == float(state.state)
+
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get(sensor).attributes["trips_scored"] == 1

@@ -11,6 +11,12 @@ CAP_MIN = 180
 KEEP_DAYS = 365
 """How long the integration keeps its own copy of the location history."""
 
+KEEP_SCORES = 100
+"""Live accuracy: how many scored trips are kept per person."""
+
+ACCURACY_TRIPS = 20
+"""Live accuracy: the sensor averages over this many most recent trips."""
+
 BACKFILL_DAYS = 30
 """On first start, how far back to read the recorder's history (it usually keeps only 10 days)."""
 

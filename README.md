@@ -9,6 +9,7 @@ It learns this time from the location history of each person.
 - One "heading home" binary sensor for each person, with a confidence value.
 - One status sensor for each person: "Home", "Away", a zone name, or "Heading home (12 min)".
 - One travel time sensor for each person: the time to go home if the person starts now.
+- One "ETA error" sensor for each person: the real error of the reported ETAs, measured at each arrival.
 - One model for each person. Each model learns only from the history of that person.
 - The model uses these inputs: distance from home, direction from home, speed, movement relative to
   home, time of day, day of the week and Home Assistant zones.
@@ -60,7 +61,7 @@ This prevents an incorrect "not on the way home" at a time of day that the model
 
 ## Sensors
 
-The integration makes one device for each person. Each device has four entities.
+The integration makes one device for each person. Each device has five entities.
 
 The sensors change only when a new location report of that person arrives.
 Between two location reports, the values stay the same.
@@ -105,6 +106,24 @@ distance × 1.3 divided by the usual speed of the person on the way home.
 | `uses_model` | `true` if the value comes from the model |
 | `model_mae_min`, `baseline_mae_min` | Mean error of the model and of the simple estimate, in minutes |
 | `trips_learned`, `samples` | Trips and location reports in the training data |
+
+### ETA error sensor (live accuracy)
+
+`sensor.<person>_eta_error` shows how accurate the reported ETAs really were.
+When a person arrives home, the integration compares the ETAs that it reported in the 60 minutes before
+the arrival with the real arrival time.
+The value is the mean error in minutes over the last 20 arrivals.
+The value changes only at an arrival. Its history shows if the model becomes better.
+
+The training values (`model_mae_min` and others on the ETA sensor) are estimates from tests on old trips.
+This sensor measures the values that the sensors really showed.
+
+| Attribute | Description |
+|---|---|
+| `trips_scored` | Number of arrivals in the value (maximum 20) |
+| `last_trip_error_min` | Mean error of the last arrival |
+| `heading_home_hit_rate` | Part of the reports in the last 60 minutes before an arrival that said "heading home" (1 is best) |
+| `false_alarms` | Reports that said "heading home" more than 60 minutes before the arrival |
 
 ### Heading home sensor
 
