@@ -69,34 +69,8 @@ class PersonData:
         return self.model.report
 
 
-def point_from_states(person: State, tracker: State | None) -> Point | None:
-    """A point from a person's state, with speed and course from the device tracker behind it."""
-    lat = person.attributes.get(ATTR_LATITUDE)
-    lon = person.attributes.get(ATTR_LONGITUDE)
-    if lat is None or lon is None:
-        return None
-    attrs: dict[str, Any] = {}
-    ts = person.last_updated.timestamp()
-    if (
-        tracker is not None
-        and tracker.attributes.get(ATTR_LATITUDE) == lat
-        and tracker.attributes.get(ATTR_LONGITUDE) == lon
-    ):
-        attrs = dict(tracker.attributes)
-        # The person entity is rewritten at start-up with the tracker's (possibly old) position; the
-        # tracker knows when that position was actually reported.
-        ts = tracker.last_updated.timestamp()
-    return Point(
-        ts,
-        float(lat),
-        float(lon),
-        _num(attrs.get("speed")),
-        _num(attrs.get("course")),
-        _num(person.attributes.get("gps_accuracy")),
-    )
-
-
 def point_from_tracker(state: State) -> Point | None:
+    """A point from a device tracker state; None for trackers without a position (e.g. router-based)."""
     a = state.attributes
     if a.get(ATTR_LATITUDE) is None or a.get(ATTR_LONGITUDE) is None:
         return None
@@ -144,6 +118,11 @@ class EtaManager:
         self._unsubs: list[CALLBACK_TYPE] = []
         self._save_unsub: CALLBACK_TYPE | None = None
         self._expiry: dict[str, CALLBACK_TYPE] = {}
+        # Location reports come straight from each person's GPS device trackers. The person entity only
+        # tells which trackers those are: it copies just position and accuracy, so a tracker update with
+        # the same position (a "still here" report) never changes it.
+        self._tracker_owner: dict[str, str] = {}
+        self._tracker_unsub: CALLBACK_TYPE | None = None
         # Start-up and nightly training can overlap; without the lock an older, slower run could replace a
         # newer model.
         self._train_lock = asyncio.Lock()
@@ -156,6 +135,7 @@ class EtaManager:
         for pid, person in self.people.items():
             person.points = points.get(pid, [])
             person.backfilled = pid in backfilled
+        self._subscribe_trackers()
         self._unsubs += [
             async_track_state_change_event(self.hass, list(self.people), self._async_on_person_change),
             async_track_time_change(self.hass, self._async_nightly, hour=3, minute=30, second=0),
@@ -168,12 +148,16 @@ class EtaManager:
             unsub()
         self._unsubs.clear()
         self._expiry.clear()
+        if self._tracker_unsub is not None:
+            self._tracker_unsub()
+            self._tracker_unsub = None
         if self._save_unsub is not None:
             self._save_unsub()
             self._save_unsub = None
         await self._async_save()
 
     async def _async_started(self, _hass: HomeAssistant) -> None:
+        self._subscribe_trackers()  # person entities now list their trackers
         self.entry.async_create_background_task(
             self.hass, self._async_initial(), f"{DOMAIN} initial training"
         )
@@ -219,17 +203,43 @@ class EtaManager:
         home = [z for z in out if z.entity_id == self.zone_id]
         return home + sorted((z for z in out if z.entity_id != self.zone_id), key=lambda z: z.entity_id)
 
-    def _tracker_for(self, person_state: State | None) -> State | None:
-        source = person_state.attributes.get("source") if person_state else None
-        return self.hass.states.get(source) if source else None
+    def trackers_of(self, person_id: str) -> list[str]:
+        """The person's device trackers that report a position (GPS)."""
+        state = self.hass.states.get(person_id)
+        if state is None:
+            return []
+        ids = list(state.attributes.get("device_trackers") or [])
+        if not ids and state.attributes.get("source"):
+            ids = [state.attributes["source"]]
+        out = []
+        for tracker_id in ids:
+            tracker = self.hass.states.get(tracker_id)
+            # Router or Bluetooth trackers only say home/away; skip them once their type is known.
+            if tracker is None or tracker.attributes.get("source_type") in (None, "gps"):
+                out.append(tracker_id)
+        return out
+
+    @callback
+    def _subscribe_trackers(self) -> None:
+        owner = {t: pid for pid in self.people for t in self.trackers_of(pid)}
+        if owner == self._tracker_owner and self._tracker_unsub is not None:
+            return
+        if self._tracker_unsub is not None:
+            self._tracker_unsub()
+            self._tracker_unsub = None
+        self._tracker_owner = owner
+        if owner:
+            self._tracker_unsub = async_track_state_change_event(
+                self.hass, list(owner), self._async_on_tracker_change
+            )
 
     async def _async_backfill(self, person: PersonData) -> None:
         """Seed the point log from the recorder's history of the person's device tracker.
 
         Only marked as done when it ran; otherwise it is tried again at the next start.
         """
-        tracker = self._tracker_for(self.hass.states.get(person.person_id))
-        if tracker is None:
+        trackers = self.trackers_of(person.person_id)
+        if not trackers:
             _LOGGER.debug("No device tracker for %s yet; backfill postponed", person.person_id)
             return
         if "recorder" not in self.hass.config.components:
@@ -245,23 +255,23 @@ class EtaManager:
                     self.hass,
                     start,
                     None,
-                    [tracker.entity_id],
+                    trackers,
                     significant_changes_only=False,
                     minimal_response=False,
                     no_attributes=False,
                 )
             )
         except Exception:
-            _LOGGER.exception("Reading the history of %s failed", tracker.entity_id)
+            _LOGGER.exception("Reading the history of %s failed", trackers)
             return
-        points = [p for s in result.get(tracker.entity_id, []) if (p := point_from_tracker(s)) is not None]
+        points = [p for t in trackers for s in result.get(t, []) if (p := point_from_tracker(s)) is not None]
         # Live points may have arrived while the recorder was being read: merge, then thin again.
         merged = sorted([*points, *person.points], key=lambda p: p.ts)
         person.points = []
         for p in merged:
             self._append(person, p)
         person.backfilled = True
-        _LOGGER.debug("Backfilled %d points for %s from %s", len(points), person.person_id, tracker.entity_id)
+        _LOGGER.debug("Backfilled %d points for %s from %s", len(points), person.person_id, trackers)
 
     def _append(self, person: PersonData, p: Point) -> bool:
         pts = person.points
@@ -275,12 +285,17 @@ class EtaManager:
         return True
 
     @callback
-    def _async_on_person_change(self, event: Event[EventStateChangedData]) -> None:
-        person = self.people.get(event.data["entity_id"])
+    def _async_on_person_change(self, _event: Event[EventStateChangedData]) -> None:
+        """A person's trackers may have changed (the positions themselves come from the trackers)."""
+        self._subscribe_trackers()
+
+    @callback
+    def _async_on_tracker_change(self, event: Event[EventStateChangedData]) -> None:
+        person = self.people.get(self._tracker_owner.get(event.data["entity_id"], ""))
         new = event.data["new_state"]
         if person is None or new is None:
             return
-        p = point_from_states(new, self._tracker_for(new))
+        p = point_from_tracker(new)
         if p is None or not self._append(person, p):
             return
         self._update_prediction(person)

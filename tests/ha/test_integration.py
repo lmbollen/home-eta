@@ -101,17 +101,7 @@ async def test_sensor_follows_person(hass: HomeAssistant, zone, freezer) -> None
 
     # Arriving home: ETA 0.
     freezer.tick(timedelta(seconds=60))
-    hass.states.async_set(
-        PERSON,
-        "home",
-        {
-            "friendly_name": "Alex",
-            "latitude": home[0],
-            "longitude": home[1],
-            "source": TRACKER,
-            "gps_accuracy": 10,
-        },
-    )
+    _report(hass, *home, state="home")
     await hass.async_block_till_done()
     assert float(hass.states.get(sensor).state) == 0
     assert hass.states.get("sensor.alex_status").state == "Home"
@@ -292,3 +282,47 @@ async def test_one_persons_report_does_not_touch_the_other(hass: HomeAssistant, 
     before = {e: hass.states.get(e).last_updated for e in ("sensor.sam_eta", "sensor.sam_status")}
     await _ride_home(hass, freezer, home)
     assert {e: hass.states.get(e).last_updated for e in before} == before
+
+
+async def test_still_here_reports_count(hass: HomeAssistant, zone, freezer) -> None:
+    """A tracker update with the same position (only speed changed) does not change the person entity,
+    but it is a location report: it is stored and keeps the prediction from expiring."""
+    home = (zone.attributes["latitude"], zone.attributes["longitude"])
+    _report(hass, *home, state="home")
+    entry = await _setup(hass)
+    far = offset(*home, 0, 5000)
+    freezer.tick(timedelta(minutes=1))
+    _report(hass, *far, speed=0.0)
+    await hass.async_block_till_done()
+    person_before = hass.states.get(PERSON).last_updated
+    points = len(entry.runtime_data.people[PERSON].points)
+
+    for speed in (0.2, 0.4):  # every 20 minutes: 40 minutes in all, never 30 without a report
+        freezer.tick(timedelta(minutes=20))
+        hass.states.async_set(
+            TRACKER,
+            "not_home",
+            {
+                "latitude": far[0],
+                "longitude": far[1],
+                "speed": speed,
+                "course": 270.0,
+                "gps_accuracy": 10,
+            },
+        )
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+
+    assert hass.states.get(PERSON).last_updated == person_before
+    assert len(entry.runtime_data.people[PERSON].points) == points + 2
+    assert hass.states.get("binary_sensor.alex_heading_home").state == "off"  # known, not expired
+
+
+async def test_router_trackers_are_ignored(hass: HomeAssistant, zone) -> None:
+    hass.states.async_set("device_tracker.router", "home", {"source_type": "router"})
+    hass.states.async_set(TRACKER, "home", {"source_type": "gps", "latitude": 1.0, "longitude": 1.0})
+    hass.states.async_set(
+        PERSON, "home", {"friendly_name": "Alex", "device_trackers": ["device_tracker.router", TRACKER]}
+    )
+    entry = await _setup(hass)
+    assert entry.runtime_data.trackers_of(PERSON) == [TRACKER]

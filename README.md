@@ -23,7 +23,9 @@ It learns this time from the location history of each person.
 
 ## How the model learns
 
-The integration records each location report from the phone of a person.
+The integration records each location report from the GPS device trackers of a person.
+It reads the reports directly from the device trackers, because the person entity does not change when a
+report has the same position. Those reports also tell that the person is still there.
 When the person arrives in the home zone, the integration labels each report of that trip.
 The label is the time from that report until the arrival.
 The maximum label is 180 minutes. A label of 180 minutes means "not on the way home".
@@ -134,7 +136,9 @@ Use this sensor on a dashboard. For automations, use the binary sensor or the ET
 5. Select **Home ETA**.
 6. Select the home zone and the persons.
 
-Each person must have a GPS device tracker as the source, for example the Home Assistant companion app.
+Each person must have a GPS device tracker, for example the Home Assistant companion app.
+If a person has more than one GPS device tracker, the integration uses the reports of all of them.
+Device trackers without a position (for example router-based ones) are ignored.
 
 ## Better input data
 
